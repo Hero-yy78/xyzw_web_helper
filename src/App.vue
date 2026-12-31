@@ -17,7 +17,10 @@
 <script setup>
 import { darkTheme } from "naive-ui";
 import { computed, onMounted, onUnmounted } from "vue";
+import { useBottleMonitor } from "@/composables/useBottleMonitor";
 import { useTheme } from "@/composables/useTheme";
+
+useBottleMonitor();
 
 const { isDark, initTheme, setupSystemThemeListener, updateReactiveState } =
   useTheme();

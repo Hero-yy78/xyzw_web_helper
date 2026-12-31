@@ -78,17 +78,7 @@
               </div>
             </div>
           </div>
-          <details class="bottle-monitor">
-            <summary>盐罐自动续杯 · 已启用 {{ bottleAccounts.length }} 个账号</summary>
-            <p>保持本页打开，剩余 5 分钟时重启盐罐机器人。批量任务执行时暂缓检查。离线账号将自动连接，可能影响游戏在线状态。</p>
-            <n-button size="small" :disabled="!selectedTokens.length" @click="enableSelectedBottles">开启已选账号</n-button>
-            <n-button size="small" :disabled="!bottleAccounts.length" @click="bottleIds = []">全部关闭</n-button>
-            <div v-for="account in tokens" :key="account.id" class="bottle-row">
-              <n-switch size="small" :value="bottleIds.includes(account.id)" @update:value="toggleBottle(account.id, $event)" />
-              <span>{{ account.name }} {{ account.server }}</span>
-              <small v-if="bottleIds.includes(account.id)">{{ bottleStatus[account.id] || '等待检查' }}</small>
-            </div>
-          </details>
+          <BottleMonitorPanel :tokens="tokens" :selected-tokens="selectedTokens" />
           <div
             class="header-action-bar"
             style="
@@ -3065,7 +3055,7 @@
 
 <script setup>
 import { Settings } from "@vicons/ionicons5";
-import { useLocalStorage } from "@vueuse/core";
+
 import { useMessage } from "naive-ui";
 
 // Import required dependencies
@@ -3079,6 +3069,8 @@ import {
   ref,
   watch,
 } from "vue";
+import BottleMonitorPanel from "@/components/BottleMonitorPanel.vue";
+import { bottleLog, bottlePaused } from "@/composables/useBottleMonitor";
 import { $emit } from "@/stores/events/index.ts";
 import { gameTokens, tokenGroups, useTokenStore } from "@/stores/tokenStore";
 // Import batch task modules
@@ -3115,7 +3107,6 @@ import {
   pickArenaTargetId,
   validateCronExpression,
 } from "@/utils/batch";
-import { createBottleMonitor } from "@/utils/batch/autoBottle";
 import {
   blackMarketItemCatalog,
   createBlackMarketPurchaseEntry,
@@ -5952,12 +5943,12 @@ const waitForConnection = async (
 // 全局连接队列控制 - 限制并发连接数
 const connectionQueue = { active: 0 };
 
-const waitForConnectionSlot = async (bottleOnly = false) => {
+const waitForConnectionSlot = async () => {
   while (connectionQueue.active >= batchSettings.maxActive) {
-    if (!bottleOnly && shouldStop.value) break;
+    if (shouldStop.value) break;
     await new Promise((r) => setTimeout(r, 1000));
   }
-  if (!bottleOnly && shouldStop.value) {
+  if (shouldStop.value) {
     const error = new Error("批量任务已停止，取消等待连接槽位");
     error.interrupted = true;
     throw error;
@@ -5982,7 +5973,6 @@ const ensureConnection = async (
   tokenId,
   maxRetries = 2,
   onSlotChange = null,
-  bottleOnly = false,
 ) => {
   const latestToken = tokens.value.find((t) => t.id === tokenId);
   if (!latestToken) {
@@ -5994,7 +5984,7 @@ const ensureConnection = async (
 
   if (!connected) {
     // 等待连接槽位，限制并发连接数
-    await waitForConnectionSlot(bottleOnly);
+    await waitForConnectionSlot();
     onSlotChange?.(true);
 
     addLog({
@@ -6050,7 +6040,6 @@ const ensureConnection = async (
 
   // 连接成功，槽位保持占用，直到任务完成后手动释放
 
-  if (bottleOnly) return true;
   // Initialize Game Data (Critical for Battle Version and Session)
   try {
     // Fetch Role Info first (Standard flow)
@@ -6351,88 +6340,16 @@ const stopBatch = () => {
     type: "warning",
   });
 };
-const bottleIds = useLocalStorage("xyzw:bottle-monitor:v1", []);
-const bottleAccounts = computed(() => tokens.value.filter(t => bottleIds.value.includes(t.id)));
-const bottleStatus = reactive({});
-let bottleTimer;
-let monitoring = false;
-const monitor = createBottleMonitor({
-  now: () => Math.floor(Date.now() / 1000),
-  sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
-  report(id, status, type) {
-    const account = bottleAccounts.value.find(t => t.id === id);
-    if (!account) return;
-    bottleStatus[id] = status;
-    if (type) addLog({ time: new Date().toLocaleTimeString(), type, message: `${account.name  } 盐罐：${  status}` });
-  },
-});
-
-function toggleBottle(id, on) {
-  bottleIds.value = on ? [...new Set([...bottleIds.value, id])] : bottleIds.value.filter(x => x !== id);
-}
-function enableSelectedBottles() {
-  bottleIds.value = [...new Set([...bottleIds.value, ...selectedTokens.value])];
-}
-
-async function inspectBottle(id, inspect) {
-  let owned = false;
-  try {
-    await ensureConnection(id, 0, value => { owned = value; }, true);
-    await inspect(cmd => tokenStore.sendMessageWithPromise(id, cmd, {}, 8000));
-  } finally {
-    if (owned) {
-      try {
-        tokenStore.closeWebSocketConnection(id);
-      } finally {
-        releaseConnectionSlot();
-      }
-    }
-  }
-}
-
-let checkingBottles = false;
-async function checkBottles() {
-  if (!monitoring || checkingBottles || isRunning.value || executingTaskIds.value.length) return;
-  checkingBottles = true;
-  try {
-    for (const { id } of bottleAccounts.value) {
-      const enabled = () => monitoring && !isRunning.value && !executingTaskIds.value.length && bottleAccounts.value.some(t => t.id === id);
-      if (!enabled() || tokenStore.getWebSocketStatus(id) === "connecting") continue;
-      const run = () => monitor.check(id, inspect => inspectBottle(id, inspect), enabled);
-      if (navigator.locks) {
-        await navigator.locks.request(`xyzw-bottle-${  id}`, { ifAvailable: true }, lock => lock && run());
-      } else await run();
-    }
-  } finally {
-    checkingBottles = false;
-  }
-}
-watch(bottleAccounts, (accounts, old) => {
-  for (const t of old) {
-    if (!accounts.some(a => a.id === t.id)) {
-      monitor.forget(t.id);
-      delete bottleStatus[t.id];
-    }
-  }
-  checkBottles();
-});
-onMounted(() => {
-  monitoring = true;
-  checkBottles();
-  bottleTimer = setInterval(checkBottles, 10000);
-  document.addEventListener("visibilitychange", checkBottles);
-});
-onBeforeUnmount(() => {
-  monitoring = false;
-  clearInterval(bottleTimer);
-  document.removeEventListener("visibilitychange", checkBottles);
+watch(() => isRunning.value || executingTaskIds.value.length > 0, (busy) => {
+  bottlePaused.value = busy;
+}, { immediate: true, flush: "sync" });
+onBeforeUnmount(() => { bottlePaused.value = false; });
+watch(bottleLog, ({ id, status, type }) => {
+  const account = tokens.value.find(t => t.id === id);
+  if (account) addLog({ time: new Date().toLocaleTimeString(), type, message: `${account.name} 盐罐：${status}` });
 });
 </script>
-<style scoped>
-.bottle-monitor {flex:1 0 100%; font-size:14px;}
-.bottle-monitor summary {cursor:pointer; font-weight:600;}
-.bottle-row {display:flex; align-items:center; gap:10px; margin-top:10px; flex-wrap:wrap;}
-</style>
+
 
 <style scoped>
 .batch-daily-tasks {

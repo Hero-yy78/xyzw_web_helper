@@ -24,6 +24,7 @@ declare module 'vue' {
     ATag: typeof import('@arco-design/web-vue')['Tag']
     AUpload: typeof import('@arco-design/web-vue')['Upload']
     BottleHelperCard: typeof import('./src/components/cards/BottleHelperCard.vue')['default']
+    BottleMonitorPanel: typeof import('./src/components/BottleMonitorPanel.vue')['default']
     BoxHelperCard: typeof import('./src/components/cards/BoxHelperCard.vue')['default']
     CampChallenge: typeof import('./src/components/Club/CampChallenge.vue')['default']
     ChangelogCard: typeof import('./src/components/ChangelogCard.vue')['default']
