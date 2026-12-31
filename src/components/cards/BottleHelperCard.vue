@@ -12,12 +12,13 @@
     </template>
     <template #default>
       <div class="time-display">
-        {{ formatTime(state.remainingTime) }}
+        {{ formatBottleTime(state.remainingTime) }}
       </div>
     </template>
     <template #action>
       <a-button
         type="primary"
+        :loading="pending"
         secondary
         size="small"
         block
@@ -31,74 +32,51 @@
 
 <script setup>
 import { useMessage } from "naive-ui";
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, ref } from "vue";
+import { bottleDeadlines, bottleTime } from "@/composables/useBottleMonitor";
 import { useTokenStore } from "@/stores/tokenStore";
+import { formatBottleTime } from "@/utils/batch/autoBottle";
+import { performBottleTask, withBottleLock } from "@/utils/bottleTasks";
 import MyCard from "../Common/MyCard.vue";
 
 const tokenStore = useTokenStore();
 const message = useMessage();
-
-const roleInfo = computed(() => tokenStore.gameData?.roleInfo || null);
-
-const state = ref({
-  isRunning: false,
-  remainingTime: 0,
-  stopTime: 0,
+const pending = ref(false);
+const state = computed(() => {
+  const stop = bottleDeadlines.get(tokenStore.selectedToken?.id);
+  const remainingTime =
+    stop == null ? undefined : Math.max(0, stop - bottleTime.value);
+  return { remainingTime, isRunning: remainingTime > 0 };
 });
 
-const formatTime = (seconds) => {
-  const total = Math.floor(Number(seconds) || 0);
-  if (total <= 0) return "00:00:00";
-  const h = Math.floor(total / 3600)
-    .toString()
-    .padStart(2, "0");
-  const m = Math.floor((total % 3600) / 60)
-    .toString()
-    .padStart(2, "0");
-  const s = (total % 60).toString().padStart(2, "0");
-  return `${h}:${m}:${s}`;
-};
-
-const syncFromRole = () => {
-  const role = roleInfo.value?.role;
-  if (!role?.bottleHelpers) return;
-  const now = Date.now() / 1000;
-  state.value.stopTime = role.bottleHelpers.helperStopTime;
-  state.value.isRunning = role.bottleHelpers.helperStopTime > now;
-  state.value.remainingTime = Math.max(
-    0,
-    Math.floor(role.bottleHelpers.helperStopTime - now),
-  );
-};
-
-watch(roleInfo, () => syncFromRole(), { deep: true, immediate: true });
-
-let timer = null;
-onMounted(() => {
-  timer = setInterval(() => {
-    if (state.value.isRunning && state.value.remainingTime > 0) {
-      state.value.remainingTime = Math.max(0, state.value.remainingTime - 1);
-      if (state.value.remainingTime <= 0) state.value.isRunning = false;
-    }
-  }, 1000);
-});
-onUnmounted(() => {
-  if (timer) clearInterval(timer);
-});
-
-const handleBottleHelper = () => {
-  if (!tokenStore.selectedToken) {
-    message.warning("请先选择Token");
-    return;
+async function handleBottleHelper() {
+  const id = tokenStore.selectedToken?.id;
+  if (!id) return message.warning("请先选择账号");
+  if (pending.value) return;
+  pending.value = true;
+  try {
+    const result = await withBottleLock(id, () =>
+      performBottleTask(
+        id,
+        (cmd) => tokenStore.sendMessageWithPromise(id, cmd, {}, 8000),
+        {
+          reset: true,
+          check: () => {
+            if (tokenStore.selectedToken?.id !== id)
+              throw new Error("已切换账号");
+          },
+        },
+      ),
+    );
+    message.success(
+      result.duplicate ? "刚刚已续杯，无需重复操作" : "盐罐机器人已启动",
+    );
+  } catch (error) {
+    message.warning(error.message || "盐罐操作未确认");
+  } finally {
+    pending.value = false;
   }
-  const tokenId = tokenStore.selectedToken.id;
-  tokenStore.sendMessage(tokenId, "bottlehelper_stop");
-  setTimeout(() => {
-    tokenStore.sendMessage(tokenId, "bottlehelper_start");
-    tokenStore.sendMessage(tokenId, "role_getroleinfo");
-  }, 500);
-  message.info(state.value.isRunning ? "重启盐罐机器人" : "启动盐罐机器人");
-};
+}
 </script>
 
 <style scoped lang="scss">

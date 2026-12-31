@@ -1,4 +1,6 @@
 const configsByVersion = new Map();
+let loadedDailyConfig;
+export const getLoadedDailyConfig = () => loadedDailyConfig;
 const activeTokenRuns = new Set();
 
 // The official HangUpInviteDialog exposes four help slots, independently of daily tasks.
@@ -193,7 +195,8 @@ export async function loadDailyTaskConfig(
       if (key !== version) configsByVersion.delete(key);
     }
   }
-  return configsByVersion.get(version);
+  loadedDailyConfig = await configsByVersion.get(version);
+  return loadedDailyConfig;
 }
 
 // 军团月赛在 LegionScheduleConf 中为类型 2，与巅峰赛的赛程无关。

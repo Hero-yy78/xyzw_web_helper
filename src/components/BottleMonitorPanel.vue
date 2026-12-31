@@ -28,7 +28,7 @@
             ?
           </button></template
         >
-        保持网页打开即可跨页面运行。执行批量任务时会暂停检查。离线账号将自动连接，可能影响游戏在线状态。
+        保持网页打开即可跨页面运行。执行批量任务时仅暂停所选账号的检查。离线账号将自动连接，可能影响游戏在线状态。
       </n-popover>
       <div class="controls">
         <button
@@ -123,7 +123,7 @@ function remaining(id) {
 function status(id) {
   const state = bottleStates.get(id);
   if (state?.paused) return state.status;
-  if (bottlePaused.value) return "批量任务中，暂缓检查";
+  if (bottlePaused.value.has(id)) return "批量任务中，暂缓检查";
   if (!navigator.onLine) return "离线，等待网络恢复";
   if (state?.failures)
     return `失败 ${state.failures} 次，重试倒计时 ${formatBottleTime(
@@ -134,7 +134,7 @@ function status(id) {
 function tone(id) {
   const state = bottleStates.get(id);
   if (state?.failures || !navigator.onLine) return "warning";
-  return !bottlePaused.value && state?.deadline ? "active" : "";
+  return !bottlePaused.value.has(id) && state?.deadline ? "active" : "";
 }
 function toggleBottle(id, on) {
   bottleIds.value = on

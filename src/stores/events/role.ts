@@ -1,4 +1,6 @@
 import type { EVM, XyzwSession } from ".";
+import { recordMonitorRole } from "@/composables/monitorStats";
+import { publishBottleTime } from "@/utils/bottleTasks";
 import { gameLogger } from "@/utils/logger";
 import { useTokenStore } from "../tokenStore";
 
@@ -7,6 +9,8 @@ export const RolePlugin = ({ onSome, $emit }: EVM) => {
   onSome(["role_getroleinforesp", "role_getroleinfo"], (data: XyzwSession) => {
     gameLogger.verbose(`收到角色信息事件: ${data.tokenId}`, data);
     const { body, tokenId } = data;
+    recordMonitorRole(tokenId, body?.role);
+    publishBottleTime(tokenId, body?.role?.bottleHelpers?.helperStopTime);
     data.gameData.value.roleInfo = body;
     data.gameData.value.lastUpdated = new Date().toISOString();
     if (body.role?.study?.maxCorrectNum !== undefined) {

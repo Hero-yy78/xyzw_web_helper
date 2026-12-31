@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import * as bottleTasks from "../src/utils/bottleTasks.js";
 import * as stateHelpers from "../src/utils/dailyTaskState.js";
 import { loadModule } from "./helpers/loadModule.js";
 
 const { DailyTaskRunner } = await loadModule(
   new URL("../src/utils/dailyTaskRunner.js", import.meta.url),
-  { "@/utils/dailyTaskState": stateHelpers },
+  { "@/utils/dailyTaskState": stateHelpers, "./bottleTasks.js": bottleTasks },
   {
     Date: class extends Date {
       constructor(...args) {
@@ -788,4 +789,24 @@ test("a removed daily task skips only its own action", async () => {
     false,
   );
   assert.equal(f.calls.filter((c) => c.cmd === "item_openbox").length, 1);
+});
+
+test("daily salt jar keeps start and claim together and rechecks server time", async () => {
+  const f = fixture({ 14: 0 });
+  const original = f.store.sendMessageWithPromise;
+  f.store.sendMessageWithPromise = async (id, cmd, ...rest) => {
+    if (cmd === "bottlehelper_claim") f.role.dailyTask.complete[14] = 1;
+    if (cmd === "role_getroleinfo") {
+      f.calls.push({ cmd });
+      return { role: { bottleHelpers: { helperStopTime: Math.floor(Date.now()/1000)+7200 } } };
+    }
+    return original(id, cmd, ...rest);
+  };
+  await f.runner().run("account-a", {}, { ...settings, claimBottle: true });
+  const cmds = f.calls.map(c => c.cmd);
+  const index = cmds.indexOf("bottlehelper_stop");
+  assert.ok(index >= 0);
+  assert.deepEqual(cmds.slice(index, index + 4), [
+    "bottlehelper_stop", "bottlehelper_start", "bottlehelper_claim", "role_getroleinfo",
+  ]);
 });

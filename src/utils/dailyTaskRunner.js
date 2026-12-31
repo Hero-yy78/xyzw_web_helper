@@ -5,6 +5,7 @@ import {
   loadDailyTaskConfig,
   runWithDailyTaskLock,
 } from "@/utils/dailyTaskState";
+import { performBottleTask, withBottleLock } from "./bottleTasks.js";
 
 const taskLabels = {
   1: "登录游戏",
@@ -518,38 +519,25 @@ export class DailyTaskRunner {
 
     if (!isTaskCompleted(14) && settings.claimBottle) {
       taskList.push({
-        name: "停止盐罐计时",
+        name: "重置并领取盐罐奖励",
         condition: 14,
-        execute: () =>
-          this.executeGameCommand(
+        execute: () => withBottleLock(tokenId, async () => {
+          this.throwIfInterrupted(tokenId);
+          this.roleStateDirty = true;
+          const result = await performBottleTask(
             tokenId,
-            "bottlehelper_stop",
-            {},
-            "停止盐罐计时",
-          ),
-      });
-      taskList.push({
-        name: "开始盐罐计时",
-        condition: 14,
-        execute: () =>
-          this.executeGameCommand(
-            tokenId,
-            "bottlehelper_start",
-            {},
-            "开始盐罐计时",
-          ),
-      });
-
-      taskList.push({
-        name: "领取盐罐奖励",
-        condition: 14,
-        execute: () =>
-          this.executeGameCommand(
-            tokenId,
-            "bottlehelper_claim",
-            {},
-            "领取盐罐奖励",
-          ),
+            cmd => this.tokenStore.sendMessageWithPromise(tokenId, cmd, {}, 8000),
+            {
+              reset: true,
+              claim: true,
+              check: () => this.throwIfInterrupted(tokenId),
+              wait: this.sleep,
+            },
+          );
+          if (result.duplicate) this.log("刚刚已续杯，仅领取盐罐奖励");
+          this.throwIfInterrupted(tokenId);
+          return result;
+        }),
       });
     }
 

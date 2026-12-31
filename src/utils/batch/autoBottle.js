@@ -14,6 +14,7 @@ export function createBottleMonitor({
   sleep,
   states = new Map(),
   save = () => {},
+  confirmed = () => {},
 }) {
   const busy = new Set();
   function due(id) {
@@ -32,6 +33,32 @@ export function createBottleMonitor({
       });
       save(id, state);
     }
+  }
+  // Background reads are handled by check itself. Other role responses
+  // (manual, daily, scheduled) must update the same cached deadline.
+  function sync(id, stop, renewed = false) {
+    if (busy.has(id) || !Number.isFinite(stop)) return;
+    if (!states.has(id)) states.set(id, { next: 0 });
+    const state = states.get(id);
+    if (state.deadline === stop && !renewed) return;
+    if (stop > now()) {
+      state.deadline = stop;
+      state.next = Math.min(stop - 300, now() + 1800);
+      if (renewed || stop > now() + 300) {
+        Object.assign(state, {
+          failures: 0,
+          paused: false,
+          recover: false,
+          status: "监测中",
+        });
+      }
+      if (renewed) state.lastSuccess = now();
+    } else if (!state.recover) {
+      state.deadline = null;
+      state.next = now() + 300;
+      state.status = "已停止，等待手动启动";
+    }
+    save(id, state);
   }
   async function check(id, connect, enabled) {
     if (!due(id) || !enabled()) return;
@@ -93,6 +120,7 @@ export function createBottleMonitor({
         if (states.get(id) !== state) return;
         schedule(updated, true);
         state.lastSuccess = now();
+        confirmed(id, updated);
         report(id, "续杯成功", "success");
       });
     } catch {
@@ -115,6 +143,7 @@ export function createBottleMonitor({
   }
   return {
     check,
+    sync,
     due,
     retry,
     forget: (id) => {

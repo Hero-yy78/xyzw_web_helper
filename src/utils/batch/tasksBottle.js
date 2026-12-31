@@ -1,13 +1,5 @@
-/**
- * 罐子类任务
- * 包含: resetBottles, batchlingguanzi
- */
+import { performBottleTask, withBottleLock } from "../bottleTasks.js";
 
-/**
- * 创建罐子类任务执行器
- * @param {object} deps - 依赖项
- * @returns {object} 任务函数集合
- */
 export function createTasksBottle(deps) {
   const {
     selectedTokens,
@@ -17,166 +9,85 @@ export function createTasksBottle(deps) {
     shouldStop,
     ensureConnection,
     releaseConnectionSlot,
-    connectionQueue,
-    batchSettings,
     tokenStore,
     addLog,
     message,
     currentRunningTokenId,
   } = deps;
-
-  /**
-   * 重置罐子
-   */
-  const resetBottles = async () => {
-    if (selectedTokens.value.length === 0) return;
-
+  async function run(reset) {
+    const ids = [...new Set(selectedTokens.value)];
+    if (!ids.length) return;
+    const title = reset ? "重置罐子" : "领取盐罐";
     isRunning.value = true;
     shouldStop.value = false;
-
-    selectedTokens.value.forEach((id) => {
-      tokenStatus.value[id] = "waiting";
-    });
-
-    const taskPromises = selectedTokens.value.map(async (tokenId) => {
-      if (shouldStop.value) return;
-
-      tokenStatus.value[tokenId] = "running";
-
-      const token = tokens.value.find((t) => t.id === tokenId);
-
-      try {
-        await ensureConnection(tokenId);
-
-        addLog({
-          time: new Date().toLocaleTimeString(),
-          message: `=== 开始重置罐子: ${token.name} ===`,
-          type: "info",
-        });
-
-        // Execute commands
-        addLog({
-          time: new Date().toLocaleTimeString(),
-          message: `${token.name} 停止计时...`,
-          type: "info",
-        });
-        await tokenStore.sendMessageWithPromise(
-          tokenId,
-          "bottlehelper_stop",
-          {},
-          5000,
-        );
-
-        await new Promise((r) => setTimeout(r, 500));
-
-        addLog({
-          time: new Date().toLocaleTimeString(),
-          message: `${token.name} 开始计时...`,
-          type: "info",
-        });
-        await tokenStore.sendMessageWithPromise(
-          tokenId,
-          "bottlehelper_start",
-          {},
-          5000,
-        );
-
-        tokenStatus.value[tokenId] = "completed";
-        addLog({
-          time: new Date().toLocaleTimeString(),
-          message: `=== ${token.name} 重置完成 ===`,
-          type: "success",
-        });
-      } catch (error) {
-        console.error(error);
-        tokenStatus.value[tokenId] = "failed";
-        addLog({
-          time: new Date().toLocaleTimeString(),
-          message: `${token.name} 重置失败: ${error.message}`,
-          type: "error",
-        });
-      } finally {
-        tokenStore.closeWebSocketConnection(tokenId);
-        releaseConnectionSlot();
-        addLog({
-          time: new Date().toLocaleTimeString(),
-          message: `${token.name} 连接已关闭  (队列: ${connectionQueue.active}/${batchSettings.maxActive})`,
-          type: "info",
-        });
-      }
-    });
-
-    await Promise.all(taskPromises);
-
-    isRunning.value = false;
-    currentRunningTokenId.value = null;
-    message.success("批量重置罐子结束");
-  };
-
-  /**
-   * 一键领取盐罐
-   */
-  const batchlingguanzi = async () => {
-    if (selectedTokens.value.length === 0) return;
-    isRunning.value = true;
-    shouldStop.value = false;
-
-    selectedTokens.value.forEach((id) => {
-      tokenStatus.value[id] = "waiting";
-    });
-
-    const taskPromises = selectedTokens.value.map(async (tokenId) => {
-      if (shouldStop.value) return;
-      tokenStatus.value[tokenId] = "running";
-      const token = tokens.value.find((t) => t.id === tokenId);
-      try {
-        addLog({
-          time: new Date().toLocaleTimeString(),
-          message: `=== 开始一键领取盐罐: ${token.name} ===`,
-          type: "info",
-        });
-        await ensureConnection(tokenId);
-        if (shouldStop.value) return;
-        await tokenStore.sendMessageWithPromise(
-          tokenId,
-          "bottlehelper_claim",
-          {},
-          5000,
-        );
-        await new Promise((r) => setTimeout(r, 500));
-        tokenStatus.value[tokenId] = "completed";
-        addLog({
-          time: new Date().toLocaleTimeString(),
-          message: `=== ${token.name} 领取盐罐已完成 ===`,
-          type: "success",
-        });
-      } catch (error) {
-        console.error(error);
-        tokenStatus.value[tokenId] = "failed";
-        addLog({
-          time: new Date().toLocaleTimeString(),
-          message: `${token.name} 领取盐罐失败: ${error.message || "未知错误"}`,
-          type: "error",
-        });
-      } finally {
-        tokenStore.closeWebSocketConnection(tokenId);
-        releaseConnectionSlot();
-        addLog({
-          time: new Date().toLocaleTimeString(),
-          message: `${token.name} 连接已关闭  (队列: ${connectionQueue.active}/${batchSettings.maxActive})`,
-          type: "info",
-        });
-      }
-    });
-
-    await Promise.all(taskPromises);
-    isRunning.value = false;
-    currentRunningTokenId.value = null;
-    message.success("批量领取盐罐结束");
-  };
-
-  return {
-    resetBottles,
-    batchlingguanzi,
-  };
+    try {
+      await Promise.all(
+        ids.map(async (id) => {
+          const name = tokens.value.find((t) => t.id === id)?.name || id;
+          const log = (text, type) =>
+            addLog({
+              time: new Date().toLocaleTimeString(),
+              message: `${name} · ${title} · ${text}`,
+              type,
+            });
+          tokenStatus.value[id] = "waiting";
+          try {
+            await withBottleLock(id, async () => {
+              if (shouldStop.value) {
+                tokenStatus.value[id] = "stopped";
+                return;
+              }
+              tokenStatus.value[id] = "running";
+              let owned = false;
+              let connection;
+              try {
+                await ensureConnection(
+                  id,
+                  2,
+                  (value) => {
+                    owned = value;
+                  },
+                  true,
+                );
+                connection = tokenStore.wsConnections?.[id];
+                if (shouldStop.value) {
+                  tokenStatus.value[id] = "stopped";
+                  return;
+                }
+                const result = await performBottleTask(
+                  id,
+                  (cmd) => tokenStore.sendMessageWithPromise(id, cmd, {}, 8000),
+                  { reset, claim: !reset },
+                );
+                tokenStatus.value[id] = "completed";
+                log(
+                  result.duplicate ? "刚刚已续杯，跳过重复重置" : "完成",
+                  "success",
+                );
+              } finally {
+                if (owned) {
+                  try {
+                    if (connection && tokenStore.selectedToken?.id !== id)
+                      await tokenStore.closeWebSocketConnection(id, connection);
+                  } finally {
+                    releaseConnectionSlot();
+                  }
+                }
+              }
+            });
+          } catch (error) {
+            tokenStatus.value[id] = error.interrupted ? "stopped" : "failed";
+            log(error.message, "error");
+          }
+        }),
+      );
+    } finally {
+      isRunning.value = false;
+      currentRunningTokenId.value = null;
+    }
+    if (ids.some((id) => tokenStatus.value[id] === "failed"))
+      message.warning(`${title}有失败项，请查看日志`);
+    else message.info(`批量${title}结束`);
+  }
+  return { resetBottles: () => run(true), batchlingguanzi: () => run(false) };
 }

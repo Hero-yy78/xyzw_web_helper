@@ -3,7 +3,11 @@ import * as autoRoutes from "vue-router/auto-routes";
 import { useTokenStore } from "@/stores/tokenStore";
 import { isNowInLegionWarTime } from "@/utils/clubBattleUtils";
 
-const generatedRoutes = autoRoutes.routes ?? [];
+const batchPage = () => import("@/components/BatchOutlet.vue");
+// The generated alias must not create another scheduler.
+const generatedRoutes = (autoRoutes.routes ?? []).map(route =>
+  route.path === "/BatchDailyTasks" ? { ...route, component: batchPage } : route,
+);
 
 const my_routes = [
   {
@@ -125,11 +129,17 @@ const my_routes = [
       {
         path: "batch-daily-tasks",
         name: "BatchDailyTasks",
-        component: () => import("@/views/BatchDailyTasks.vue"),
+        component: batchPage,
         meta: {
           title: "批量日常",
           requiresToken: true,
         },
+      },
+      {
+        path: "monitor",
+        name: "AccountMonitor",
+        component: () => import("@/views/AccountMonitor.vue"),
+        meta: { title: "挂机监控", requiresToken: true },
       },
       {
         path: "PushingLevels",

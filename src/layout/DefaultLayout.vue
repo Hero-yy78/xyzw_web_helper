@@ -51,6 +51,16 @@
             <span>批量日常</span>
           </router-link>
           <router-link
+            to="/admin/monitor"
+            class="nav-item"
+            active-class="active"
+          >
+            <n-icon>
+              <PulseOutline />
+            </n-icon>
+            <span>挂机监控</span>
+          </router-link>
+          <router-link
             to="/admin/PushingLevels"
             class="nav-item"
             active-class="active"
@@ -173,6 +183,16 @@
           <span>批量日常</span>
         </router-link>
         <router-link
+          to="/admin/monitor"
+          class="drawer-item"
+          @click="isMobileMenuOpen = false"
+        >
+          <n-icon>
+            <PulseOutline />
+          </n-icon>
+          <span>挂机监控</span>
+        </router-link>
+        <router-link
           to="/admin/PushingLevels"
           class="drawer-item"
           @click="isMobileMenuOpen = false"
@@ -243,6 +263,7 @@ import {
   LockOpen,
   Menu,
   PersonCircle,
+  PulseOutline,
   Settings,
 } from "@vicons/ionicons5";
 import { useMessage } from "naive-ui";
@@ -355,6 +376,8 @@ const handleUserAction = async (key) => {
   }
 }
 
+html[data-theme="dark"] .nav-item.active { background: #30467a; }
+
 .nav-user {
   margin-left: auto;
   display: flex;
@@ -377,10 +400,26 @@ const handleUserAction = async (key) => {
 }
 
 .username {
+  max-width: 140px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-weight: var(--font-weight-medium);
   color: var(--text-primary);
 }
 
+@media (min-width: 993px) and (max-width: 1440px) {
+  .nav-menu { gap: 3px; }
+  .nav-item { padding: 8px; white-space: nowrap; }
+  .nav-brand { margin-right: 10px; }
+  .username { max-width: 114px; }
+}
+@media (min-width: 993px) and (max-width: 1160px) {
+  .nav-item .n-icon, .username { display: none; }
+}
+@media (max-width: 420px) {
+  .username { display: none; }
+}
 @media (max-width: 992px) {
   .nav-item span {
     display: none;

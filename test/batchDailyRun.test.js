@@ -77,6 +77,7 @@ function fixture({
       },
       sendMessageWithPromise: async () => ({}),
     },
+    withBottleLock: (_id, work) => work(),
     DailyTaskRunner: class {
       async run() {
         state.runs++;

@@ -6,6 +6,7 @@
           <n-dialog-provider>
             <div id="app">
               <router-view />
+              <BatchRuntime v-if="hasTokens || batchOutlet" />
             </div>
           </n-dialog-provider>
         </n-notification-provider>
@@ -16,10 +17,14 @@
 
 <script setup>
 import { darkTheme } from "naive-ui";
-import { computed, onMounted, onUnmounted } from "vue";
+import { computed, defineAsyncComponent, onMounted, onUnmounted } from "vue";
+import { batchOutlet } from "@/composables/batchRuntime";
 import { useBottleMonitor } from "@/composables/useBottleMonitor";
 import { useTheme } from "@/composables/useTheme";
 
+import { hasTokens } from "@/stores/tokenStore";
+
+const BatchRuntime = defineAsyncComponent(() => import("@/views/BatchDailyTasks.vue"));
 useBottleMonitor();
 
 const { isDark, initTheme, setupSystemThemeListener, updateReactiveState } =

@@ -1,4 +1,5 @@
 <template>
+  <Teleport v-if="batchOutlet" :to="batchOutlet">
   <div class="batch-daily-tasks">
     <div class="main-layout">
       <!-- Left Column -->
@@ -32,7 +33,7 @@
               "
             >
               <div style="font-size: 14px; color: #495057">
-                共 {{ scheduledTasks.length }} 个定时任务
+                {{ activePlan ? `正在执行 · ${  activePlan}` : `全局调度 · ${  scheduledTasks.length  } 个计划` }}
               </div>
               <div
                 v-if="shortestCountdownTask"
@@ -101,7 +102,7 @@
             </n-button>
             <n-button
               @click="stopBatch"
-              :disabled="!isRunning"
+              :disabled="!isRunning && !activePlan"
               type="error"
               size="medium"
             >
@@ -249,7 +250,7 @@
             >
               全选
             </n-checkbox>
-            <n-checkbox-group v-model:value="selectedTokens">
+            <n-checkbox-group v-model:value="selectedTokens" :disabled="!!activePlan">
               <n-grid
                 :x-gap="12"
                 :y-gap="8"
@@ -3051,6 +3052,7 @@
       </div>
     </n-modal>
   </div>
+  </Teleport>
 </template>
 
 <script setup>
@@ -3070,6 +3072,7 @@ import {
   watch,
 } from "vue";
 import BottleMonitorPanel from "@/components/BottleMonitorPanel.vue";
+import { activePlan, batchOutlet, scheduledPlans as scheduledTasks, schedulerReady } from "@/composables/batchRuntime";
 import { bottleLog, bottlePaused } from "@/composables/useBottleMonitor";
 import { $emit } from "@/stores/events/index.ts";
 import { gameTokens, tokenGroups, useTokenStore } from "@/stores/tokenStore";
@@ -3101,7 +3104,6 @@ import {
   formatTimeDifference,
   getTodayStartSec,
   isTodayAvailable,
-  matchesCronExpression,
   migrateScheduledTasks,
   normalizeTowerTasks,
   pickArenaTargetId,
@@ -3113,7 +3115,9 @@ import {
   defaultBlackMarketPurchaseList,
   normalizeBlackMarketPurchaseList,
 } from "@/utils/batch/blackMarketConfig";
+import { createBatchScheduler } from "@/utils/batch/scheduler";
 import { createEventTasks } from "@/utils/batch/tasksEvents";
+import { withBottleLock } from "@/utils/bottleTasks";
 import { DailyTaskRunner } from "@/utils/dailyTaskRunner";
 import { getWarGuessWindow, loadDailyTaskConfig } from "@/utils/dailyTaskState";
 import { goldItemsConfig, merchantConfig } from "@/utils/dreamConstants";
@@ -3126,11 +3130,12 @@ const message = useMessage();
 const weirdTowerMaxClimb = ref(DEFAULT_WEIRD_TOWER_MAX_CLIMB);
 
 // 排序配置（从localStorage读取，与TokenImport共享）
-const savedSortConfig = localStorage.getItem("tokenSortConfig");
+let savedSortConfig;
+try {
+  savedSortConfig = JSON.parse(localStorage.getItem("tokenSortConfig"));
+} catch { savedSortConfig = null; }
 const sortConfig = ref(
-  savedSortConfig
-    ? JSON.parse(savedSortConfig)
-    : {
+  savedSortConfig || {
         field: "createdAt", // 排序字段：name, server, createdAt, lastUsed
         direction: "asc", // 排序方向：asc, desc
       },
@@ -3200,16 +3205,17 @@ const getSortIcon = (field) => {
 };
 
 const tokens = computed(() => tokenStore.gameTokens);
+const warGuessNow = ref(Date.now());
 const ismengjingActivityOpen = computed(() => {
-  const day = new Date().getDay();
+  const day = new Date(warGuessNow.value).getDay();
   return day === 0 || day === 1 || day === 3 || day === 4;
 });
 const isarenaActivityOpen = computed(() => {
-  const hour = new Date().getHours();
+  const hour = new Date(warGuessNow.value).getHours();
   return hour >= 6 && hour < 22;
 });
 const getCurrentActivityWeek = computed(() => {
-  const now = new Date();
+  const now = new Date(warGuessNow.value);
   const start = new Date("2025-12-12T12:00:00"); // 起始时间：黑市周开始
   const weekDuration = 7 * 24 * 60 * 60 * 1000; // 一周毫秒数
   const cycleDuration = 3 * weekDuration; // 三周期毫秒数
@@ -3231,7 +3237,7 @@ const getCurrentActivityWeek = computed(() => {
 const isWeirdTowerActivityOpen = computed(() => {
   if (getCurrentActivityWeek.value !== "黑市周") return false;
 
-  const now = new Date();
+  const now = new Date(warGuessNow.value);
   const day = now.getDay();
   const hour = now.getHours();
   // 如果是周五，必须在12点之后
@@ -3243,7 +3249,6 @@ const isWeirdTowerActivityOpen = computed(() => {
 
 // 只在打开月度标签时读取赛程，复用日常任务的 CDN 配置缓存。
 const activeBatchTab = ref("daily");
-const warGuessNow = ref(Date.now());
 const warGuessDates = ref([]);
 const warGuessScheduleStatus = ref("");
 const warGuessDay = computed(() =>
@@ -3275,7 +3280,14 @@ const warGuessActivityTip = computed(
   () => warGuessScheduleStatus.value || warGuessWindow.value.tip,
 );
 
-const selectedTokens = ref([]);
+// A queued plan must not overwrite the user's selection, or read changes
+// from the checkboxes between two actions of the same plan.
+const manualSelection = ref([]);
+const planSelection = ref(null);
+const selectedTokens = computed({
+  get: () => planSelection.value ?? manualSelection.value,
+  set: ids => { if (!planSelection.value) manualSelection.value = ids; },
+});
 const tokenStatus = ref({}); // { tokenId: 'waiting' | 'running' | 'completed' | 'failed' }
 const isRunning = ref(false);
 const shouldStop = ref(false);
@@ -3743,7 +3755,6 @@ const avatarLoadError = ref(false);
 // ======================
 
 // Scheduled Tasks State Management
-const scheduledTasks = ref([]); // List of all scheduled tasks
 const showTaskModal = ref(false); // Control the visibility of the add/edit task modal
 const showTasksModal = ref(false); // Control the visibility of the tasks list modal
 const showRedeemCodeModal = ref(false); // Control the visibility of the redeem code modal
@@ -3865,7 +3876,7 @@ const executingTaskIds = ref([]);
 
 // Manual execute task
 const manualExecuteTask = async (task) => {
-  if (executingTaskIds.value.includes(task.id)) return;
+  if (busy()) return message.warning("已有批量任务正在执行，请稍后再试");
 
   // Reset stop flag if not running, to allow manual execution
   if (!isRunning.value && shouldStop.value) {
@@ -3875,7 +3886,7 @@ const manualExecuteTask = async (task) => {
   executingTaskIds.value.push(task.id);
   try {
     message.info(`开始执行任务: ${task.name}`);
-    await executeScheduledTask(task);
+    await runPlan({ ...task });
     message.success(`任务 ${task.name} 执行完成`);
   } catch (e) {
     console.error(`执行任务 ${task.name} 失败:`, e);
@@ -3887,10 +3898,13 @@ const manualExecuteTask = async (task) => {
   }
 };
 
+let cachedPlans;
 // Load scheduled tasks from localStorage
 const loadScheduledTasks = () => {
   try {
     const saved = localStorage.getItem("scheduledTasks");
+    if (saved === cachedPlans) return;
+    cachedPlans = saved;
 
     if (saved) {
       scheduledTasks.value = migrateScheduledTasks(JSON.parse(saved));
@@ -3909,8 +3923,7 @@ const saveScheduledTasks = () => {
     const dataToSave = JSON.stringify(scheduledTasks.value);
 
     localStorage.setItem("scheduledTasks", dataToSave);
-    // Verify save was successful
-    localStorage.getItem("scheduledTasks");
+    cachedPlans = dataToSave;
   } catch (error) {
     console.error("Failed to save scheduled tasks:", error);
   }
@@ -4368,6 +4381,7 @@ const nextExecutionTimes = ref({});
 const updateCountdowns = () => {
   const now = Date.now();
   warGuessNow.value = now;
+  if (!batchOutlet.value) return;
 
   scheduledTasks.value.forEach((task) => {
     if (!task.enabled) {
@@ -4381,7 +4395,12 @@ const updateCountdowns = () => {
       nextExecutionTimes.value[task.id] <= now
     ) {
       // Calculate next execution time if not set or passed
-      nextExecutionTimes.value[task.id] = calculateNextExecutionTime(task);
+      try {
+        nextExecutionTimes.value[task.id] = calculateNextExecutionTime(task);
+      } catch {
+        delete taskCountdowns.value[task.id];
+        return;
+      }
     }
 
     if (nextExecutionTimes.value[task.id]) {
@@ -4465,149 +4484,57 @@ watch(
   },
 );
 
-// Task scheduler variables - moved to component level scope
-const intervalId = ref(null);
-let lastTaskExecution = null;
-let healthCheckInterval = null;
-const pageLoadTime = Date.now();
-
-// Health check for the scheduler
-const healthCheck = () => {
-  // If interval is not running, restart it
-  if (!intervalId.value) {
-    console.error(
-      `[${new Date().toISOString()}] Task scheduler interval is not running, restarting...`,
-    );
-    startScheduler();
+// Only the UI changes routes. One app-level runtime owns task state and timers.
+const busy = () => isRunning.value || executingTaskIds.value.length > 0 || !!activePlan.value;
+async function runPlan(task) {
+  planSelection.value = [];
+  activePlan.value = task.name || "定时任务";
+  shouldStop.value = false;
+  warGuessNow.value = Date.now();
+  try {
+    await executeScheduledTask(task);
+  } finally {
+    planSelection.value = null;
+    activePlan.value = "";
   }
+}
 
-  // Add a safety mechanism to prevent isRunning from being stuck
-  if (isRunning.value) {
-    const now = Date.now();
-    const tenMinutesAgo = now - 10 * 60 * 1000; // 10 minutes ago
-    if (lastTaskExecution && lastTaskExecution < tenMinutesAgo) {
-      console.error(
-        `[${new Date().toISOString()}] isRunning has been true for more than 10 minutes, resetting to false`,
-      );
-      isRunning.value = false;
-      addLog({
-        time: new Date().toLocaleTimeString(),
-        message: "=== 检测到任务执行超时，已重置isRunning状态 ===",
-        type: "warning",
-      });
-    }
+const scheduler = createBatchScheduler({
+  tasks: () => {
+    loadScheduledTasks();
+    return scheduledTasks.value;
+  },
+  busy,
+  execute: runPlan,
+  storage: localStorage,
+  locks: navigator.locks,
+  report: error => addLog({
+    time: new Date().toLocaleTimeString(),
+    message: `定时调度异常：${error.message}`,
+    type: "error",
+  }),
+});
+let scheduleTimer;
+let refreshTimer;
+let visibleSince;
+function checkSchedule() {
+  if (navigator.onLine && tokens.value.length) scheduler.tick();
+}
+function syncSettings(event) {
+  if (event.key === "batchSettings") loadBatchSettings();
+  if (event.key === "scheduledTasks" || event.key === null) loadScheduledTasks();
+}
+watch(batchOutlet, (target) => {
+  if (target) {
+    visibleSince = Date.now();
+    loadScheduledTasks();
+    loadTaskTemplates();
+    updateCountdowns();
+  } else {
+    securityPassword.value = "";
+    activeBatchTab.value = "daily";
   }
-
-  // Check for page refresh
-  if (batchSettings.enableRefresh && batchSettings.refreshInterval > 0) {
-    const elapsedMinutes = (Date.now() - pageLoadTime) / 1000 / 60;
-    if (elapsedMinutes >= batchSettings.refreshInterval) {
-      if (!isRunning.value) {
-        console.log(
-          `[${new Date().toISOString()}] Refreshing page as scheduled (Interval: ${batchSettings.refreshInterval}m, Elapsed: ${elapsedMinutes.toFixed(1)}m)`,
-        );
-        window.location.reload();
-      } else {
-        console.log(
-          `[${new Date().toISOString()}] Scheduled refresh postponed due to running task`,
-        );
-      }
-    }
-  }
-};
-
-// Start the scheduler
-const startScheduler = () => {
-  // Clear any existing interval first
-  if (intervalId.value) {
-    clearInterval(intervalId.value);
-  }
-
-  // Check every 10 seconds instead of 60 seconds for more timely task execution
-  intervalId.value = setInterval(() => {
-    try {
-      const now = new Date();
-      const currentTime = now.toLocaleTimeString("zh-CN", {
-        hour12: false,
-        hour: "2-digit",
-        minute: "2-digit",
-        second: "2-digit",
-      });
-
-      // Don't skip all tasks if isRunning is true, just skip individual task execution if already running
-      const tasksToRun = scheduledTasks.value.filter((task) => task.enabled);
-
-      if (tasksToRun.length === 0) {
-        return;
-      }
-
-      tasksToRun.forEach((task) => {
-        let shouldRun = false;
-
-        if (task.runType === "daily") {
-          // Check if current time matches the scheduled time
-          const taskTime = task.runTime;
-          const nowTime = now.toLocaleTimeString("zh-CN", {
-            hour12: false,
-            hour: "2-digit",
-            minute: "2-digit",
-          });
-          shouldRun = nowTime === taskTime;
-        } else if (task.runType === "cron") {
-          // Improved cron expression parsing using shared utility
-          try {
-            shouldRun = matchesCronExpression(task.cronExpression, now);
-          } catch (error) {
-            console.error(
-              `[${new Date().toISOString()}] Error parsing cron expression ${task.cronExpression}:`,
-              error,
-            );
-            addLog({
-              time: currentTime,
-              message: `=== 解析定时任务 ${task.name} 的Cron表达式失败: ${error.message} ===`,
-              type: "error",
-            });
-            return;
-          }
-        }
-
-        if (shouldRun) {
-          // Check if the task was already executed in the last minute to avoid duplicate execution
-          const taskExecutionKey = `${task.id}_${now.getDate()}_${now.getHours()}_${now.getMinutes()}`;
-          const lastExecutionKey = localStorage.getItem(
-            `lastTaskExecution_${task.id}`,
-          );
-
-          if (lastExecutionKey !== taskExecutionKey) {
-            // Update last execution time
-            localStorage.setItem(
-              `lastTaskExecution_${task.id}`,
-              taskExecutionKey,
-            );
-
-            // Execute the task
-            lastTaskExecution = Date.now();
-            executeScheduledTask(task);
-          } else {
-            // Only log once per minute to avoid spamming logs
-            // But since we check every 10s, this might log multiple times if we don't track logged state
-            // For now, we can skip logging "already executed" to keep logs clean
-          }
-        }
-      });
-    } catch (error) {
-      console.error(
-        `[${new Date().toISOString()}] Error in task scheduler:`,
-        error,
-      );
-      addLog({
-        time: new Date().toLocaleTimeString(),
-        message: `=== 定时任务调度服务发生错误: ${error.message} ===`,
-        type: "error",
-      });
-    }
-  }, 10000); // Check every 10 seconds
-};
+});
 
 // Token刷新等待处理函数
 const handleTokenRefreshWaiting = (data) => {
@@ -4618,65 +4545,36 @@ const handleTokenRefreshWaiting = (data) => {
   });
 };
 
-// Debug: Log initial state when component mounts
 onMounted(() => {
-  // Start the task scheduler after all functions are initialized
-  scheduleTaskExecution();
-  // Start countdown timer
+  visibleSince = Date.now();
   startCountdown();
   loadTaskTemplates();
-  // 监听Token刷新等待事件
   $emit.on("token:refresh:waiting", handleTokenRefreshWaiting);
+  window.addEventListener("storage", syncSettings);
+  window.addEventListener("online", checkSchedule);
+  document.addEventListener("visibilitychange", checkSchedule);
+  scheduleTimer = setInterval(checkSchedule, 5000);
+  // An opt-in batch page refresh must never reload an unrelated route.
+  refreshTimer = setInterval(() => {
+    if (batchOutlet.value && batchSettings.enableRefresh && batchSettings.refreshInterval > 0 &&
+      !busy() && Date.now() - visibleSince >= batchSettings.refreshInterval * 60000)
+      window.location.reload();
+  }, 300000);
+  schedulerReady.value = true;
+  checkSchedule();
 });
 
-// Cleanup countdown interval on unmount
 onBeforeUnmount(() => {
-  if (countdownInterval) {
-    clearInterval(countdownInterval);
-    countdownInterval = null;
-  }
-
-  // 移除Token刷新等待事件监听
+  schedulerReady.value = false;
+  scheduler.stop();
+  clearInterval(scheduleTimer);
+  clearInterval(refreshTimer);
+  clearInterval(countdownInterval);
   $emit.off("token:refresh:waiting", handleTokenRefreshWaiting);
-
-  // Cleanup task scheduler intervals
-  if (intervalId.value) {
-    clearInterval(intervalId.value);
-    intervalId.value = null;
-    addLog({
-      time: new Date().toLocaleTimeString(),
-      message: "=== 定时任务调度服务已停止 ===",
-      type: "info",
-    });
-  }
-
-  if (healthCheckInterval) {
-    clearInterval(healthCheckInterval);
-    healthCheckInterval = null;
-  }
+  window.removeEventListener("storage", syncSettings);
+  window.removeEventListener("online", checkSchedule);
+  document.removeEventListener("visibilitychange", checkSchedule);
 });
-
-// Task scheduler - ensure it runs properly
-const scheduleTaskExecution = () => {
-  // Log the start of the scheduler
-  addLog({
-    time: new Date().toLocaleTimeString(),
-    message: "=== 定时任务调度服务已启动 ===",
-    type: "info",
-  });
-
-  // Start the scheduler
-  startScheduler();
-
-  // Health check every 5 minutes instead of 1 hour for more frequent safety checks
-  if (healthCheckInterval) {
-    clearInterval(healthCheckInterval);
-  }
-  healthCheckInterval = setInterval(healthCheck, 5 * 60 * 1000);
-
-  // Initial health check
-  healthCheck();
-};
 
 /** Resolve a configured task without evaluating user-controlled source code.
  * @param {string} taskName Stored task identifier.
@@ -4733,24 +4631,6 @@ const verifyTaskDependencies = async (task) => {
     message: `=== 开始验证定时任务 ${task.name} 的依赖 ===`,
     type: "info",
   });
-
-  // Verify localStorage is available
-  try {
-    localStorage.setItem("test", "test");
-    localStorage.removeItem("test");
-    addLog({
-      time: new Date().toLocaleTimeString(),
-      message: "✅ localStorage可用",
-      type: "info",
-    });
-  } catch (error) {
-    addLog({
-      time: new Date().toLocaleTimeString(),
-      message: `❌ localStorage不可用: ${error.message}`,
-      type: "error",
-    });
-    return false;
-  }
 
   // Verify token store is available
   if (!tokenStore || !tokenStore.gameTokens) {
@@ -4864,7 +4744,7 @@ const executeScheduledTask = async (task) => {
     }
 
     // Always use the latest selectedTokens from the task that exist in current tokens.value
-    selectedTokens.value = [...availableTokens];
+    planSelection.value = [...availableTokens];
 
     // Task types share account connections and run state; account-level concurrency stays inside each task.
     for (const taskName of normalizeTowerTasks(task.selectedTasks)) {
@@ -5388,10 +5268,13 @@ const saveSettings = () => {
 // Task Template Functions
 
 const loadTaskTemplates = () => {
-  const templates = localStorage.getItem("task-templates");
-  const parsed = templates ? JSON.parse(templates) : [];
-  taskTemplates.value = parsed;
-  return parsed;
+  try {
+    const parsed = JSON.parse(localStorage.getItem("task-templates") || "[]");
+    taskTemplates.value = Array.isArray(parsed) ? parsed : [];
+  } catch {
+    taskTemplates.value = [];
+  }
+  return taskTemplates.value;
 };
 
 const openApplyTemplateModal = () => {
@@ -5973,6 +5856,7 @@ const ensureConnection = async (
   tokenId,
   maxRetries = 2,
   onSlotChange = null,
+  bottleOnly = false,
 ) => {
   const latestToken = tokens.value.find((t) => t.id === tokenId);
   if (!latestToken) {
@@ -6040,6 +5924,7 @@ const ensureConnection = async (
 
   // 连接成功，槽位保持占用，直到任务完成后手动释放
 
+  if (bottleOnly) return true;
   // Initialize Game Data (Critical for Battle Version and Session)
   try {
     // Fetch Role Info first (Standard flow)
@@ -6260,14 +6145,18 @@ const startBatch = async () => {
       return;
     }
     let ownsSlot = false;
+    let ownedConnection;
     try {
       addLog({
         time: new Date().toLocaleTimeString(),
         message: `=== 开始执行: ${token.name} ===`,
         type: "info",
       });
-      await ensureConnection(tokenId, 2, (owned) => {
-        ownsSlot = owned;
+      await withBottleLock(tokenId, async () => {
+        await ensureConnection(tokenId, 2, (owned) => {
+          ownsSlot = owned;
+        });
+        if (ownsSlot) ownedConnection = tokenStore.wsConnections?.[tokenId];
       });
       const runner = new DailyTaskRunner(tokenStore, {
         commandDelay: batchSettings.commandDelay,
@@ -6302,7 +6191,10 @@ const startBatch = async () => {
     } finally {
       if (ownsSlot) {
         try {
-          tokenStore.closeWebSocketConnection(tokenId);
+          await withBottleLock(tokenId, () => {
+            if (tokenStore.selectedToken?.id !== tokenId)
+              return tokenStore.closeWebSocketConnection(tokenId, ownedConnection);
+          });
         } finally {
           releaseConnectionSlot();
         }
@@ -6340,10 +6232,10 @@ const stopBatch = () => {
     type: "warning",
   });
 };
-watch(() => isRunning.value || executingTaskIds.value.length > 0, (busy) => {
-  bottlePaused.value = busy;
-}, { immediate: true, flush: "sync" });
-onBeforeUnmount(() => { bottlePaused.value = false; });
+watch(() => busy() ? [...selectedTokens.value] : [],
+  (ids) => { bottlePaused.value = new Set(ids); },
+  { immediate: true, flush: "sync" });
+onBeforeUnmount(() => { bottlePaused.value = new Set(); });
 watch(bottleLog, ({ id, status, type }) => {
   const account = tokens.value.find(t => t.id === id);
   if (account) addLog({ time: new Date().toLocaleTimeString(), type, message: `${account.name} 盐罐：${status}` });
